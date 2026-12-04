@@ -2,10 +2,63 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 
+import {
+initSchema,
+readAll,
+isEmptyDatabase,
+writeAll,
+} from "./db.js";
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const DB_FILE = path.join(__dirname, "db.json");
+// db.json لم يعد يُكتب أبدًا.
+// يُستخدم مرة واحدة فقط كبيانات أولية لو قاعدة البيانات فاضية.
+const SEED_FILE = path.join(__dirname, "db.json");
+
+// ============================================================
+// أسماء المجموعات = أسماء الجداول في PostgreSQL
+// ============================================================
+
+const COLLECTIONS = [
+"users",
+"donors",
+"bloodRequests",
+"bloodCenters",
+"bloodDonationAppointments",
+"medicines",
+"myRequests",
+"notifications",
+"pharmacies",
+"hospitals",
+"medicalJoinRequests",
+];
+
+function readSeed() {
+try {
+if (!fs.existsSync(SEED_FILE)) {
+return null;
+}
+
+const raw = fs.readFileSync(
+SEED_FILE,
+"utf-8"
+);
+
+if (!raw.trim()) {
+return null;
+}
+
+return JSON.parse(raw);
+} catch (error) {
+console.error(
+"Failed to read seed file:",
+error.message
+);
+
+return null;
+}
+}
 
 // ============================================================
 // المستخدمون
@@ -942,6 +995,8 @@ export const medicalJoinRequests = [];
 // الحفظ في db.json
 // ============================================================
 
+let saveQueue = Promise.resolve();
+
 export function saveStore() {
 const data = {
 users,
@@ -957,42 +1012,50 @@ hospitals,
 medicalJoinRequests,
 };
 
-try {
-fs.writeFileSync(
-DB_FILE,
-JSON.stringify(data, null, 2),
-"utf-8"
-);
-} catch (error) {
+// الحفظ في PostgreSQL بالتسلسل حتى لا يضيع أي تغيير
+saveQueue = saveQueue
+.then(() =>
+writeAll(COLLECTIONS, data)
+)
+.catch((error) => {
 console.error(
 "Failed to save database:",
 error
 );
-}
+});
+
+return saveQueue;
 }
 
 // ============================================================
 // تحميل البيانات من db.json
 // ============================================================
 
-export function loadStore() {
-try {
-if (!fs.existsSync(DB_FILE)) {
-saveStore();
-return;
-}
+export async function loadStore() {
+// الاتصال بقاعدة البيانات شرط أساسي:
+// لو فشل، السيرفر يقف بخطأ واضح بدل ما يشتغل بذاكرة فاضية.
+await initSchema(COLLECTIONS);
 
-const rawData = fs.readFileSync(
-DB_FILE,
-"utf-8"
+let data = await readAll(COLLECTIONS);
+
+// أول تشغيل فقط: نزرع قاعدة البيانات من db.json القديم
+if (await isEmptyDatabase(COLLECTIONS)) {
+const seed = readSeed();
+
+if (seed) {
+data = seed;
+
+console.log(
+"🌱 Seeding Postgres from db.json (first run)"
 );
-
-if (!rawData.trim()) {
-saveStore();
-return;
+} else {
+// لا يوجد ملف بيانات أولية:
+// نبدأ بالبيانات المكتوبة داخل هذا الملف نفسه.
+data = {};
+}
 }
 
-const data = JSON.parse(rawData);
+try {
 
 // ========================================================
 // المستخدمون
@@ -1183,10 +1246,10 @@ item.status
 // إعادة حفظ البيانات
 // ========================================================
 
-saveStore();
+await saveStore();
 
 console.log(
-"✅ Database loaded and cleaned from db.json"
+"✅ Database loaded and cleaned from Postgres"
 );
 
 } catch (error) {
@@ -1206,4 +1269,4 @@ console.log(
 // تحميل البيانات عند تشغيل السيرفر
 // ============================================================
 
-loadStore();
+await loadStore();
