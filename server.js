@@ -1,6 +1,8 @@
 import express from "express";
 import cors from "cors";
 
+import { requireUser } from "./middleware/session.js";
+
 import bloodRoutes from "./routes/blood.js";
 import medicineRoutes from "./routes/medicine.js";
 import notificationRoutes from "./routes/notifications.js";
@@ -12,6 +14,22 @@ import medicalRoutes from "./routes/medical.js";
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+// =========================
+// AUTH_SECRET إلزامي
+// =========================
+if (
+  !process.env.AUTH_SECRET ||
+  !String(
+    process.env.AUTH_SECRET
+  ).trim()
+) {
+  console.error(
+    "AUTH_SECRET is not set. Add it to the environment variables, then start the server again."
+  );
+
+  process.exit(1);
+}
+
 app.use(cors());
 app.use(express.json());
 
@@ -21,6 +39,11 @@ app.use(express.json());
 app.get("/", (req, res) => {
   res.send("Nabd Al-Amal API is running ✅");
 });
+
+// =========================
+// Authentication
+// =========================
+app.use("/api", requireUser);
 
 // =========================
 // API Routes

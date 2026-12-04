@@ -2,6 +2,13 @@ import express from "express";
 import { OAuth2Client } from "google-auth-library";
 
 import {
+createToken,
+hashPassword,
+verifyPassword,
+isPasswordHash,
+} from "../middleware/auth.js";
+
+import {
   users,
   donors,
   hospitals,
@@ -236,7 +243,8 @@ router.post(
       nationalId:
         nationalId || "",
 
-      password,
+      password:
+        hashPassword(password),
 
       accountType:
         accountType || "user",
@@ -343,9 +351,13 @@ router.post(
       ...safeUser
     } = newUser;
 
-    res.status(201).json(
-      safeUser
-    );
+    res.status(201).json({
+      ...safeUser,
+      token: createToken(
+        safeUser.id,
+        "user"
+      ),
+    });
   }
 );
 
@@ -412,6 +424,10 @@ router.post(
         role: "admin",
         medicalEntityId: "",
         medicalEntityType: "",
+        token: createToken(
+          "admin",
+          "admin"
+        ),
       });
     }
 
@@ -422,15 +438,28 @@ router.post(
     const found = users.find(
       (u) =>
         u.email.toLowerCase() ===
-          cleanEmail &&
-        u.password === password
+        cleanEmail
     );
 
-    if (!found) {
+    if (
+      !found ||
+      !verifyPassword(
+        found.password,
+        password
+      )
+    ) {
       return res.status(401).json({
         error:
           "البريد الإلكتروني أو كلمة المرور غير صحيحة",
       });
+    }
+
+    // ترقية أي كلمة مرور قديمة لسه مخزنة كنص عادي
+    if (!isPasswordHash(found.password)) {
+      found.password =
+        hashPassword(password);
+
+      saveStore();
     }
 
     // ==========================================================
@@ -450,9 +479,13 @@ router.post(
       ...safeUser
     } = safeAccount;
 
-    res.json(
-      safeUser
-    );
+    res.json({
+      ...safeUser,
+      token: createToken(
+        safeUser.id,
+        "user"
+      ),
+    });
   }
 );
 
@@ -686,9 +719,13 @@ router.post(
         ...safeUser
       } = safeAccount;
 
-      res.json(
-        safeUser
-      );
+      res.json({
+        ...safeUser,
+        token: createToken(
+          safeUser.id,
+          "user"
+        ),
+      });
     } catch (error) {
       console.error(
         "Google login error:",

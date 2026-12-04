@@ -1,5 +1,7 @@
 import express from "express";
 
+import { requireAdmin } from "../middleware/session.js";
+
 import {
   medicalJoinRequests,
   hospitals,
@@ -442,6 +444,7 @@ router.post(
 
 router.get(
   "/join-requests",
+  requireAdmin,
   (req, res) => {
     const {
       status,
@@ -521,6 +524,7 @@ router.get(
 
 router.post(
   "/join-requests/:id/approve",
+  requireAdmin,
   (req, res) => {
     const request =
       medicalJoinRequests.find(
@@ -688,6 +692,7 @@ router.post(
 
 router.post(
   "/join-requests/:id/reject",
+  requireAdmin,
   (req, res) => {
     const request =
       medicalJoinRequests.find(

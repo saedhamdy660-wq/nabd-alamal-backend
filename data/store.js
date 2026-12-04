@@ -9,6 +9,11 @@ isEmptyDatabase,
 writeAll,
 } from "./db.js";
 
+import {
+hashPassword,
+isPasswordHash,
+} from "../middleware/auth.js";
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -1239,6 +1244,34 @@ item.name &&
 item.status
 )
 )
+);
+}
+
+// ========================================================
+// ترحيل كلمات المرور القديمة إلى scrypt
+// ========================================================
+
+let migratedPasswords = 0;
+
+for (const user of users) {
+if (
+user &&
+typeof user.password === "string" &&
+user.password &&
+!isPasswordHash(user.password)
+) {
+user.password =
+hashPassword(user.password);
+
+migratedPasswords += 1;
+}
+}
+
+if (migratedPasswords > 0) {
+console.log(
+"🔐 Hashed " +
+migratedPasswords +
+" old plain-text password(s)"
 );
 }
 
