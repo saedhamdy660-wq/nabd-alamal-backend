@@ -221,3 +221,71 @@ export async function writeAll(
     client.release();
   }
 }
+
+// ============================================================
+// حجز الإيميلات: يمنع إنشاء حسابين بنفس الإيميل
+// ============================================================
+// جدول مستقل عن COLLECTIONS عن قصد: مش بيمسحه saveStore،
+// و PRIMARY KEY بتخلي الحجز نفسه هو الحكم بين نسختين شغالين
+// في نفس الوقت.
+
+export async function initEmailClaims() {
+  await getPool().query(
+    `CREATE TABLE IF NOT EXISTS wahib_email_claims (
+      key text PRIMARY KEY,
+      claimed_at timestamptz NOT NULL DEFAULT now()
+    )`
+  );
+}
+
+export async function seedEmailClaims(emails) {
+  const list = Array.isArray(emails)
+    ? emails.filter(Boolean)
+    : [];
+
+  if (list.length === 0) {
+    return;
+  }
+
+  await getPool().query(
+    `INSERT INTO wahib_email_claims (key)
+     SELECT unnest($1::text[])
+     ON CONFLICT (key) DO NOTHING`,
+    [list]
+  );
+}
+
+export async function claimEmail(email) {
+  const key = String(email || "")
+    .trim()
+    .toLowerCase();
+
+  if (!key) {
+    return false;
+  }
+
+  const result = await getPool().query(
+    `INSERT INTO wahib_email_claims (key)
+     VALUES ($1)
+     ON CONFLICT (key) DO NOTHING
+     RETURNING key`,
+    [key]
+  );
+
+  return result.rowCount > 0;
+}
+
+export async function releaseEmail(email) {
+  const key = String(email || "")
+    .trim()
+    .toLowerCase();
+
+  if (!key) {
+    return;
+  }
+
+  await getPool().query(
+    `DELETE FROM wahib_email_claims WHERE key = $1`,
+    [key]
+  );
+}

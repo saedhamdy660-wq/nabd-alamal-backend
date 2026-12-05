@@ -7,6 +7,8 @@ initSchema,
 readAll,
 isEmptyDatabase,
 writeAll,
+initEmailClaims,
+seedEmailClaims,
 } from "./db.js";
 
 import {
@@ -1267,6 +1269,33 @@ item.name &&
 item.status
 )
 )
+);
+}
+
+// ========================================================
+// حجز الإيميلات الموجودة
+// ========================================================
+// كل إيميل عليه حساب بيتحجز مرة واحدة، فمحدش يقدر يعمل
+// حساب تاني بنفس الإيميل حتى لو الطلبين جم في نفس اللحظة
+// على نسختين مختلفتين من السيرفر.
+// ========================================================
+
+try {
+await initEmailClaims();
+
+await seedEmailClaims(
+users
+.map((user) =>
+String((user && user.email) || "")
+.trim()
+.toLowerCase()
+)
+.filter(Boolean)
+);
+} catch (error) {
+console.error(
+"Failed to prepare email claims:",
+error.message
 );
 }
 

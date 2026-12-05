@@ -9,6 +9,8 @@ verifyPassword,
 isPasswordHash,
 } from "../middleware/auth.js";
 
+import * as dbModule from "../data/db.js";
+
 import * as storeModule from "../data/store.js";
 
 const {
@@ -133,7 +135,7 @@ function findMedicalEntity(
 
 router.post(
   "/register",
-  (req, res) => {
+  async (req, res) => {
     const {
       name,
       email,
@@ -243,16 +245,35 @@ router.post(
     // منع تكرار البريد الإلكتروني
     // ==========================================================
 
-    if (
-      users.find(
-        (u) =>
-          u.email.toLowerCase() ===
-          cleanEmail
-      )
-    ) {
+    const existingAccount = users.find(
+      (u) =>
+        String((u && u.email) || "")
+          .trim()
+          .toLowerCase() === cleanEmail
+    );
+
+    if (existingAccount) {
       return res.status(409).json({
         error:
-          "يوجد حساب بهذا البريد الإلكتروني بالفعل",
+          "الإيميل ده عليه حساب بالفعل. سجّل الدخول بدل ما تعمل حساب جديد.",
+      });
+    }
+
+    // الحجز في قاعدة البيانات هو اللي بيمنع التكرار لو طلبين
+    // وصلوا في نفس اللحظة على نسختين مختلفتين من السيرفر.
+    const claimed = await claimEmailSafe(cleanEmail);
+
+    if (claimed === null) {
+      return res.status(503).json({
+        error:
+          "مش قادرين ننشئ الحساب دلوقتي. جرب تاني بعد شوية.",
+      });
+    }
+
+    if (!claimed) {
+      return res.status(409).json({
+        error:
+          "الإيميل ده عليه حساب بالفعل. سجّل الدخول بدل ما تعمل حساب جديد.",
       });
     }
 
@@ -388,6 +409,116 @@ router.post(
     });
   }
 );
+
+// ============================================================
+// قفل تسجيل الدخول بعد محاولات كلمة سر غلط
+// ============================================================
+// 5 محاولات غلط في خلال 15 دقيقة = قفل 15 دقيقة.
+// العداد بيترجع صفر بعد دخول ناجح، أو بعد ما الـ15 دقيقة
+// بتوع الشباك يعدّوا من غير محاولات.
+// ============================================================
+
+const LOGIN_MAX_FAILURES = 5;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_LOCK_MS = 15 * 60 * 1000;
+
+function arabicMinutes(minutes) {
+  if (minutes <= 1) {
+    return "دقيقة واحدة";
+  }
+
+  if (minutes === 2) {
+    return "دقيقتين";
+  }
+
+  if (minutes <= 10) {
+    return minutes + " دقايق";
+  }
+
+  return minutes + " دقيقة";
+}
+
+function loginLockRemaining(user) {
+  const until = Number(
+    (user && user.loginLockedUntil) || 0
+  );
+
+  if (until > Date.now()) {
+    return Math.max(
+      1,
+      Math.ceil((until - Date.now()) / 1000)
+    );
+  }
+
+  return 0;
+}
+
+function registerLoginFailure(user) {
+  const now = Date.now();
+  const firstAt = Number(
+    user.loginFailedFirstAt || 0
+  );
+
+  if (!firstAt || now - firstAt > LOGIN_WINDOW_MS) {
+    user.loginFailedFirstAt = now;
+    user.loginFailedCount = 0;
+  }
+
+  user.loginFailedCount =
+    Number(user.loginFailedCount || 0) + 1;
+
+  if (user.loginFailedCount >= LOGIN_MAX_FAILURES) {
+    user.loginLockedUntil = now + LOGIN_LOCK_MS;
+    user.loginFailedCount = 0;
+    user.loginFailedFirstAt = 0;
+  }
+
+  saveStore();
+}
+
+function clearLoginFailures(user) {
+  if (!user) {
+    return;
+  }
+
+  if (
+    user.loginFailedCount ||
+    user.loginFailedFirstAt ||
+    user.loginLockedUntil
+  ) {
+    user.loginFailedCount = 0;
+    user.loginFailedFirstAt = 0;
+    user.loginLockedUntil = 0;
+
+    saveStore();
+  }
+}
+
+// لو قاعدة البيانات وقعت وقت الحجز، بنرجع null بدل ما نرمي خطأ
+async function claimEmailSafe(email) {
+  const claim = dbModule.claimEmail;
+
+  // لو نسخة data/db.js القديمة لسه، بنكمل بالفحص اللي في الذاكرة
+  // بدل ما السيرفر يقع.
+  if (typeof claim !== "function") {
+    console.error(
+      "claimEmail is missing from data/db.js: email uniqueness guard is off"
+    );
+
+    return true;
+  }
+
+  try {
+    return await claim(email);
+  } catch (error) {
+    console.error(
+      "claimEmail failed:",
+      error.message
+    );
+
+    return null;
+  }
+}
 
 // ============================================================
 // تأكيد البريد الإلكتروني بكود من 6 أرقام
@@ -970,9 +1101,37 @@ router.post(
 
     const found = users.find(
       (u) =>
-        u.email.toLowerCase() ===
-        cleanEmail
+        String((u && u.email) || "")
+          .trim()
+          .toLowerCase() === cleanEmail
     );
+
+    // ==========================================================
+    // قفل مؤقت بعد محاولات كلمة سر غلط
+    // ==========================================================
+
+    if (found) {
+      const remaining = loginLockRemaining(found);
+
+      if (remaining > 0) {
+        res.setHeader(
+          "Retry-After",
+          String(remaining)
+        );
+
+        return res.status(429).json({
+          error:
+            "الحساب متوقف مؤقتًا بعد " +
+            LOGIN_MAX_FAILURES +
+            " محاولات بكلمة سر غلط. جرب تاني بعد " +
+            arabicMinutes(
+              Math.ceil(remaining / 60)
+            ) +
+            ".",
+          retryAfter: remaining,
+        });
+      }
+    }
 
     if (
       !found ||
@@ -981,11 +1140,17 @@ router.post(
         password
       )
     ) {
+      if (found) {
+        registerLoginFailure(found);
+      }
+
       return res.status(401).json({
         error:
           "البريد الإلكتروني أو كلمة المرور غير صحيحة",
       });
     }
+
+    clearLoginFailures(found);
 
     // ترقية أي كلمة مرور قديمة لسه مخزنة كنص عادي
     if (!isPasswordHash(found.password)) {
