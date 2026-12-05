@@ -1,28 +1,34 @@
 import express from "express";
 import { notifications } from "../data/store.js";
+import { requireAuth } from "../middleware/session.js";
 
 const router = express.Router();
 
-router.get("/", (req, res) => {
+// ============================================================
+// GET /api/notifications
+// ============================================================
+// إشعارات صاحب التوكن فقط. أي userId في الـ query يُتجاهل،
+// إلا لو صاحب التوكن أدمن.
+// ============================================================
+
+router.get("/", requireAuth, (req, res) => {
+  const isAdmin = req.auth.role === "admin";
+
+  const queryUserId = req.query.userId
+    ? String(req.query.userId)
+    : "";
+
   const userId =
-    req.query.userId;
+    isAdmin && queryUserId
+      ? queryUserId
+      : String(req.auth.userId);
 
-  // لو مفيش مستخدم محدد
-  // لا نعرض الإشعارات الخاصة بالمستخدمين
-  if (!userId) {
-    return res.json([]);
-  }
-
-  const userNotifications =
-    notifications.filter(
-      (notification) =>
-        notification.recipientId ===
-        userId
-    );
-
-  res.json(
-    userNotifications
+  const userNotifications = notifications.filter(
+    (notification) =>
+      notification.recipientId === userId
   );
+
+  res.json(userNotifications);
 });
 
 export default router;

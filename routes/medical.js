@@ -533,6 +533,7 @@ router.get(
 
 router.get(
   "/join-requests/:id",
+  requireAdmin,
   (req, res) => {
     const request =
       medicalJoinRequests.find(

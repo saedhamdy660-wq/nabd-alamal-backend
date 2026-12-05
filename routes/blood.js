@@ -1,5 +1,7 @@
 import express from "express";
 
+import { requireAuth } from "../middleware/session.js";
+
 import {
   bloodRequests,
   donors,
@@ -1445,13 +1447,16 @@ router.post(
 
 router.get(
   "/donors/nearby",
+  requireAuth,
   (req, res) => {
     const {
       bloodType,
-      userId,
       lat,
       lng,
     } = req.query;
+
+    // استبعاد المتبرع صاحب التوكن نفسه من النتائج
+    const userId = String(req.auth.userId);
 
     let filtered =
       [...donors];
@@ -1589,6 +1594,7 @@ router.get(
 
 router.get(
   "/donors/:id",
+  requireAuth,
   (req, res) => {
     const donor =
       findDonor(
@@ -1848,22 +1854,24 @@ router.get(
 
 router.post(
   "/centers/:id/appointments",
+  requireAuth,
   (req, res) => {
     const {
-      userId,
       appointmentDate,
       appointmentTime,
       donationType,
     } = req.body;
 
+    // الهوية من التوكن. أي userId في الطلب يُتجاهل.
+    const userId = String(req.auth.userId);
+
     if (
-      !userId ||
       !appointmentDate ||
       !appointmentTime
     ) {
       return res.status(400).json({
         error:
-          "userId, appointmentDate and appointmentTime are required",
+          "appointmentDate and appointmentTime are required",
       });
     }
 
@@ -2091,17 +2099,10 @@ router.post(
 
 router.get(
   "/appointments",
+  requireAuth,
   (req, res) => {
-    const {
-      userId,
-    } = req.query;
-
-    if (!userId) {
-      return res.status(400).json({
-        error:
-          "userId is required",
-      });
-    }
+    // الهوية من التوكن فقط. أي userId في الـ query يُتجاهل.
+    const userId = String(req.auth.userId);
 
     const appointments =
       bloodDonationAppointments
@@ -2140,10 +2141,10 @@ router.get(
 
 router.get(
   "/appointments/:id",
+  requireAuth,
   (req, res) => {
-    const {
-      userId,
-    } = req.query;
+    const userId = String(req.auth.userId);
+    const isAdmin = req.auth.role === "admin";
 
     const appointment =
       bloodDonationAppointments.find(
@@ -2160,7 +2161,7 @@ router.get(
     }
 
     if (
-      userId &&
+      !isAdmin &&
       appointment.userId !==
         userId
     ) {
@@ -2182,17 +2183,10 @@ router.get(
 
 router.post(
   "/appointments/:id/cancel",
+  requireAuth,
   (req, res) => {
-    const {
-      userId,
-    } = req.body;
-
-    if (!userId) {
-      return res.status(400).json({
-        error:
-          "userId is required",
-      });
-    }
+    // الهوية من التوكن فقط. أي userId في الطلب يُتجاهل.
+    const userId = String(req.auth.userId);
 
     const appointment =
       bloodDonationAppointments.find(
@@ -2320,9 +2314,9 @@ router.post(
 
 router.post(
   "/centers/:id/blood-requests",
+  requireAuth,
   (req, res) => {
     const {
-      userId,
       bloodType,
       bloodComponent,
       units,
@@ -2330,14 +2324,16 @@ router.post(
       hospitalId,
     } = req.body;
 
+    // الهوية من التوكن. أي userId في الطلب يُتجاهل.
+    const userId = String(req.auth.userId);
+
     if (
-      !userId ||
       !bloodType ||
       !hospitalId
     ) {
       return res.status(400).json({
         error:
-          "userId, bloodType and hospitalId are required",
+          "bloodType and hospitalId are required",
       });
     }
 
@@ -2627,17 +2623,10 @@ router.post(
 
 router.get(
   "/blood-bank-requests",
+  requireAuth,
   (req, res) => {
-    const {
-      userId,
-    } = req.query;
-
-    if (!userId) {
-      return res.status(400).json({
-        error:
-          "userId is required",
-      });
-    }
+    // الهوية من التوكن فقط. أي userId في الـ query يُتجاهل.
+    const userId = String(req.auth.userId);
 
     const requests =
       bloodRequests
@@ -2721,10 +2710,10 @@ router.get(
 
 router.get(
   "/blood-bank-requests/:id",
+  requireAuth,
   (req, res) => {
-    const {
-      userId,
-    } = req.query;
+    const userId = String(req.auth.userId);
+    const isAdmin = req.auth.role === "admin";
 
     const request =
       bloodRequests.find(
@@ -2743,7 +2732,7 @@ router.get(
     }
 
     if (
-      userId &&
+      !isAdmin &&
       request.requesterId !==
         userId
     ) {
@@ -2773,17 +2762,10 @@ router.get(
 
 router.post(
   "/blood-bank-requests/:id/cancel",
+  requireAuth,
   (req, res) => {
-    const {
-      userId,
-    } = req.body;
-
-    if (!userId) {
-      return res.status(400).json({
-        error:
-          "userId is required",
-      });
-    }
+    // الهوية من التوكن فقط. أي userId في الطلب يُتجاهل.
+    const userId = String(req.auth.userId);
 
     const request =
       bloodRequests.find(

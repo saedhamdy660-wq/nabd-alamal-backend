@@ -29,7 +29,32 @@ function readToken(req) {
     return null;
   }
 
+  // verifyToken يرفض أي توكن توقيعه غلط أو صيغته مش سليمة
+  // (alg none، توكن من غير توقيع، توكن منتهي)
   return verifyToken(token);
+}
+
+const UNAUTHORIZED = {
+  error: "غير مصرح. يجب تسجيل الدخول أولاً",
+};
+
+// ============================================================
+// requireAuth
+// ============================================================
+// مسار لازم يكون معاه توكن صحيح مهما كانت قيمة AUTH_ENFORCE.
+// بيستخدم في المسارات اللي بترجع بيانات شخصية.
+// ============================================================
+
+export function requireAuth(req, res, next) {
+  const payload = readToken(req);
+
+  if (!payload) {
+    return res.status(401).json(UNAUTHORIZED);
+  }
+
+  req.auth = payload;
+
+  next();
 }
 
 // ============================================================
@@ -108,10 +133,7 @@ export function requireUser(req, res, next) {
       return next();
     }
 
-    return res.status(401).json({
-      error:
-        "غير مصرح. يجب تسجيل الدخول أولاً",
-    });
+    return res.status(401).json(UNAUTHORIZED);
   }
 
   req.auth = payload;
@@ -174,19 +196,16 @@ export function requireUser(req, res, next) {
 // ============================================================
 // requireAdmin
 // ============================================================
+// 401 لو مفيش توكن صحيح (أو التوكن توقيعه غلط / منتهي / صيغته
+// مش سليمة). 403 بس لصاحب توكن صحيح مش أدمن.
+// القرار مش معتمد على AUTH_ENFORCE خالص.
+// ============================================================
 
 export function requireAdmin(req, res, next) {
   const payload = readToken(req);
 
   if (!payload) {
-    if (!enforced()) {
-      return next();
-    }
-
-    return res.status(401).json({
-      error:
-        "غير مصرح. يجب تسجيل الدخول أولاً",
-    });
+    return res.status(401).json(UNAUTHORIZED);
   }
 
   if (payload.role !== "admin") {
