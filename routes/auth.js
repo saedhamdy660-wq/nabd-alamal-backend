@@ -1,4 +1,5 @@
 import express from "express";
+import crypto from "crypto";
 import { OAuth2Client } from "google-auth-library";
 
 import {
@@ -8,14 +9,22 @@ verifyPassword,
 isPasswordHash,
 } from "../middleware/auth.js";
 
-import {
+import * as storeModule from "../data/store.js";
+
+const {
   users,
   donors,
   hospitals,
   pharmacies,
   bloodCenters,
   saveStore,
-} from "../data/store.js";
+} = storeModule;
+
+// لو نسخة data/store.js القديمة (اللي من غير otpCodes) لسه موجودة،
+// الأكواد بتشتغل في الذاكرة بدل ما السيرفر يقع.
+const otpCodes = Array.isArray(storeModule.otpCodes)
+  ? storeModule.otpCodes
+  : [];
 
 const router = express.Router();
 
@@ -379,6 +388,511 @@ router.post(
     });
   }
 );
+
+// ============================================================
+// تأكيد البريد الإلكتروني بكود من 6 أرقام
+// ============================================================
+// send-code  : يبعت كود للميل. كود واحد شغال لكل ميل، صلاحيته 10 دقايق.
+// check-code : يتأكد من الكود، ولو صح بيعلم الحساب phoneVerified
+//              وبيرجع توكن الدخول.
+// الكود نفسه ما بيتخزنش: بنخزن HMAC مفتاحه AUTH_SECRET.
+// ============================================================
+
+const CODE_TTL_MS = 10 * 60 * 1000;
+const RESEND_COOLDOWN_MS = 60 * 1000;
+const MAX_WRONG_ATTEMPTS = 5;
+const SEND_WINDOW_MS = 60 * 60 * 1000;
+const MAX_SENDS_PER_EMAIL = 5;
+const MAX_SENDS_PER_IP = 20;
+
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+const sendBuckets = new Map();
+
+function otpSecret() {
+  const secret = process.env.AUTH_SECRET;
+
+  if (!secret || !secret.trim()) {
+    throw new Error(
+      "AUTH_SECRET is not set. Add it to the environment variables."
+    );
+  }
+
+  return secret;
+}
+
+function hashCodeFor(email, code) {
+  return crypto
+    .createHmac("sha256", otpSecret())
+    .update(email + "|" + code)
+    .digest("hex");
+}
+
+function requestIp(req) {
+  const forwarded = String(
+    (req.headers && req.headers["x-forwarded-for"]) || ""
+  );
+
+  const first = forwarded.split(",")[0].trim();
+
+  if (first) {
+    return first;
+  }
+
+  if (req.socket && req.socket.remoteAddress) {
+    return String(req.socket.remoteAddress);
+  }
+
+  return "unknown";
+}
+
+// حد أقصى لعدد مرات الإرسال لكل ميل ولكل IP في الساعة
+function takeSend(map, key, limit) {
+  const now = Date.now();
+
+  let bucket = map.get(key);
+
+  if (!bucket || now - bucket.start >= SEND_WINDOW_MS) {
+    bucket = { start: now, count: 0 };
+    map.set(key, bucket);
+  }
+
+  bucket.count += 1;
+
+  if (map.size > 20000) {
+    for (const [k, v] of map) {
+      if (now - v.start >= SEND_WINDOW_MS) {
+        map.delete(k);
+      }
+    }
+  }
+
+  return {
+    allowed: bucket.count <= limit,
+    retryAfter: Math.max(
+      1,
+      Math.ceil((bucket.start + SEND_WINDOW_MS - now) / 1000)
+    ),
+  };
+}
+
+function dropCode(email) {
+  for (let i = otpCodes.length - 1; i >= 0; i -= 1) {
+    if (otpCodes[i] && otpCodes[i].email === email) {
+      otpCodes.splice(i, 1);
+    }
+  }
+}
+
+function dropExpiredCodes() {
+  const now = Date.now();
+  let changed = false;
+
+  for (let i = otpCodes.length - 1; i >= 0; i -= 1) {
+    const item = otpCodes[i];
+
+    if (
+      !item ||
+      !item.expiresAt ||
+      Number(item.expiresAt) <= now
+    ) {
+      otpCodes.splice(i, 1);
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
+function codeEmailHtml(code) {
+  return (
+    '<div dir="rtl" style="font-family:Arial,Helvetica,sans-serif;background:#f4faf8;padding:24px">' +
+    '<div style="max-width:480px;margin:0 auto;background:#ffffff;border-radius:16px;padding:28px;border:1px solid #d9efe9">' +
+    '<div style="font-size:20px;font-weight:bold;color:#047b6c;margin-bottom:12px">واهب</div>' +
+    '<div style="font-size:16px;color:#082b44;margin-bottom:18px">رمز تأكيد بريدك الإلكتروني</div>' +
+    '<div style="font-size:34px;font-weight:bold;letter-spacing:8px;color:#01362d;background:#e8f7f3;border-radius:12px;padding:16px;text-align:center;direction:ltr">' +
+    code +
+    "</div>" +
+    '<div style="font-size:14px;color:#445661;margin-top:18px">الكود صالح لمدة 10 دقايق. لو ما طلبتوش، تجاهل الرسالة دي.</div>' +
+    "</div></div>"
+  );
+}
+
+// ============================================================
+// إرسال الكود على الميل
+// ============================================================
+// Gmail SMTP بكلمة سر التطبيق: مفيش دومين، ومفيش مزود تاني.
+// nodemailer بيتحمّل وقت الحاجة بس، عشان لو لسه مش متثبت
+// السيرفر ما يقعش، وبس إرسال الكود يفشل برسالة واضحة.
+// ============================================================
+
+let transporter = null;
+let nodemailerModule = null;
+
+function smtpSettings() {
+  const user = String(
+    process.env.GMAIL_USER || "saedhamdy660@gmail.com"
+  ).trim();
+
+  const pass = String(
+    process.env.GMAIL_APP_PASSWORD || ""
+  ).replace(/\s+/g, "");
+
+  if (!pass) {
+    throw new Error(
+      "GMAIL_APP_PASSWORD is not set on the server"
+    );
+  }
+
+  const port = Number(process.env.SMTP_PORT || 465);
+
+  return {
+    user,
+    pass,
+    port,
+    host: String(
+      process.env.SMTP_HOST || "smtp.gmail.com"
+    ).trim(),
+  };
+}
+
+async function getTransporter() {
+  if (transporter) {
+    return transporter;
+  }
+
+  if (!nodemailerModule) {
+    nodemailerModule = await import("nodemailer");
+  }
+
+  const nodemailer =
+    nodemailerModule.default || nodemailerModule;
+
+  const settings = smtpSettings();
+
+  transporter = nodemailer.createTransport({
+    host: settings.host,
+    port: settings.port,
+    secure: settings.port === 465,
+    auth: {
+      user: settings.user,
+      pass: settings.pass,
+    },
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 20000,
+  });
+
+  return transporter;
+}
+
+async function sendCodeByEmail(email, code) {
+  const settings = smtpSettings();
+
+  const senderName = String(
+    process.env.EMAIL_FROM_NAME || "واهب"
+  ).trim();
+
+  const transport = await getTransporter();
+
+  try {
+    await transport.sendMail({
+      from: '"' + senderName + '" <' + settings.user + ">",
+      to: email,
+      subject: "رمز تأكيد بريدك في واهب",
+      html: codeEmailHtml(code),
+      text:
+        "رمز تأكيد بريدك في واهب: " +
+        code +
+        "\nالكود صالح لمدة 10 دقايق.",
+    });
+  } catch (error) {
+    // اتصال ميت أو كلمة سر اتغيرت: المرة الجاية نعمل transporter جديد
+    transporter = null;
+    throw error;
+  }
+}
+
+// ============================================================
+// POST /auth/send-code  { email }
+// ============================================================
+
+router.post("/send-code", async (req, res) => {
+  try {
+    const email = String(
+      (req.body && req.body.email) || ""
+    )
+      .trim()
+      .toLowerCase();
+
+    if (!emailPattern.test(email)) {
+      return res.status(400).json({
+        error: "صيغة البريد الإلكتروني غير صحيحة",
+      });
+    }
+
+    const ip = requestIp(req);
+
+    const perEmail = takeSend(
+      sendBuckets,
+      "email:" + email,
+      MAX_SENDS_PER_EMAIL
+    );
+
+    if (!perEmail.allowed) {
+      res.setHeader(
+        "Retry-After",
+        String(perEmail.retryAfter)
+      );
+
+      return res.status(429).json({
+        error: "طلبت كود كتير. جرب تاني بعد شوية.",
+        retryAfter: perEmail.retryAfter,
+      });
+    }
+
+    const perIp = takeSend(
+      sendBuckets,
+      "ip:" + ip,
+      MAX_SENDS_PER_IP
+    );
+
+    if (!perIp.allowed) {
+      res.setHeader(
+        "Retry-After",
+        String(perIp.retryAfter)
+      );
+
+      return res.status(429).json({
+        error: "طلبات كتير من نفس الجهاز. جرب تاني بعد شوية.",
+        retryAfter: perIp.retryAfter,
+      });
+    }
+
+    dropExpiredCodes();
+
+    const existing = otpCodes.find(
+      (item) => item && item.email === email
+    );
+
+    if (existing) {
+      const waited =
+        Date.now() - Number(existing.createdAt || 0);
+
+      if (waited < RESEND_COOLDOWN_MS) {
+        const retryAfter = Math.ceil(
+          (RESEND_COOLDOWN_MS - waited) / 1000
+        );
+
+        res.setHeader(
+          "Retry-After",
+          String(retryAfter)
+        );
+
+        return res.status(429).json({
+          error:
+            "استنى " +
+            retryAfter +
+            " ثانية قبل ما تطلب كود جديد.",
+          retryAfter,
+        });
+      }
+
+      dropCode(email);
+    }
+
+    const code = String(
+      crypto.randomInt(0, 1000000)
+    ).padStart(6, "0");
+
+    const now = Date.now();
+
+    otpCodes.push({
+      id:
+        "otp" +
+        now +
+        Math.floor(Math.random() * 10000),
+      email,
+      codeHash: hashCodeFor(email, code),
+      attempts: 0,
+      createdAt: now,
+      expiresAt: now + CODE_TTL_MS,
+      ip,
+    });
+
+    await saveStore();
+
+    try {
+      await sendCodeByEmail(email, code);
+    } catch (error) {
+      console.error(
+        "send-code delivery failed:",
+        error.message
+      );
+
+      dropCode(email);
+      await saveStore();
+
+      return res.status(502).json({
+        error:
+          "مش قادرين نبعت الكود دلوقتي. جرب تاني بعد شوية.",
+      });
+    }
+
+    return res.json({
+      ok: true,
+      sent: true,
+      expiresIn: Math.floor(CODE_TTL_MS / 1000),
+      resendAfter: Math.floor(
+        RESEND_COOLDOWN_MS / 1000
+      ),
+    });
+  } catch (error) {
+    console.error(
+      "send-code failed:",
+      error.message
+    );
+
+    return res.status(500).json({
+      error: "حصل خطأ غير متوقع. جرب تاني.",
+    });
+  }
+});
+
+// ============================================================
+// POST /auth/check-code  { email, code }
+// ============================================================
+
+router.post("/check-code", async (req, res) => {
+  try {
+    const email = String(
+      (req.body && req.body.email) || ""
+    )
+      .trim()
+      .toLowerCase();
+
+    const code = String(
+      (req.body && req.body.code) || ""
+    ).trim();
+
+    if (!emailPattern.test(email)) {
+      return res.status(400).json({
+        error: "صيغة البريد الإلكتروني غير صحيحة",
+      });
+    }
+
+    if (!/^\d{6}$/.test(code)) {
+      return res.status(400).json({
+        error: "الكود لازم يكون 6 أرقام",
+      });
+    }
+
+    if (dropExpiredCodes()) {
+      await saveStore();
+    }
+
+    const record = otpCodes.find(
+      (item) => item && item.email === email
+    );
+
+    if (!record) {
+      return res.status(400).json({
+        error:
+          "الكود انتهت صلاحيته. اطلب كود جديد.",
+      });
+    }
+
+    if (
+      Number(record.attempts || 0) >=
+      MAX_WRONG_ATTEMPTS
+    ) {
+      dropCode(email);
+      await saveStore();
+
+      return res.status(429).json({
+        error:
+          "محاولات كتير على الكود. اطلب كود جديد.",
+      });
+    }
+
+    const expected = String(record.codeHash || "");
+    const actual = hashCodeFor(email, code);
+
+    const match =
+      expected.length === actual.length &&
+      crypto.timingSafeEqual(
+        Buffer.from(expected),
+        Buffer.from(actual)
+      );
+
+    if (!match) {
+      record.attempts =
+        Number(record.attempts || 0) + 1;
+
+      const left =
+        MAX_WRONG_ATTEMPTS - record.attempts;
+
+      if (left <= 0) {
+        dropCode(email);
+      }
+
+      await saveStore();
+
+      return res.status(400).json({
+        error: "الرمز غير صحيح",
+        attemptsLeft: Math.max(0, left),
+      });
+    }
+
+    dropCode(email);
+
+    const user = users.find(
+      (item) =>
+        String(item.email || "").toLowerCase() ===
+        email
+    );
+
+    // الكود يثبت إنه صاحب الميل، مش إنه صاحب الهوية.
+    // identityVerified بتتحدد في خطوة التحقق من الهوية.
+    if (user) {
+      user.phoneVerified = true;
+    }
+
+    await saveStore();
+
+    if (!user) {
+      return res.json({
+        ok: true,
+        verified: true,
+        token: null,
+      });
+    }
+
+    const {
+      password: _otpPassword,
+      ...safeUser
+    } = user;
+
+    return res.json({
+      ok: true,
+      verified: true,
+      token: createToken(
+        user.id,
+        user.role || "user"
+      ),
+      user: safeUser,
+    });
+  } catch (error) {
+    console.error(
+      "check-code failed:",
+      error.message
+    );
+
+    return res.status(500).json({
+      error: "حصل خطأ غير متوقع. جرب تاني.",
+    });
+  }
+});
 
 // ============================================================
 // Login
