@@ -1,6 +1,6 @@
 import express from "express";
 
-import { authenticateToken } from "../middleware/auth.js";
+import { requireAdmin } from "../middleware/session.js";
 
 import {
   users,
@@ -15,18 +15,20 @@ import {
 
 const router = express.Router();
 
-// ============================================================
-// Ownership: these endpoints only serve the medical entity that
-// the signed-in account belongs to. Admin may read any entity.
-// ============================================================
-
+// Ownership: these endpoints only serve the entity the signed-in
+// account belongs to. Admin may read any entity.
 function requireEntityOwner(req, res, next) {
-  const auth = req.auth || {};
+  const authId = req.auth && req.auth.userId ? String(req.auth.userId) : "";
 
-  const account =
-    auth.userId === "admin"
-      ? { id: "admin", role: "admin" }
-      : users.find((u) => u.id === auth.userId) || null;
+  if (!authId) {
+    return res.status(401).json({
+      error: "غير مصرح. يجب تسجيل الدخول أولاً",
+    });
+  }
+
+  if (authId === "admin") return next();
+
+  const account = users.find((u) => u.id === authId) || null;
 
   if (!account) {
     return res.status(401).json({
@@ -34,12 +36,8 @@ function requireEntityOwner(req, res, next) {
     });
   }
 
-  const isAdmin =
-    account.role === "admin" || account.id === "admin";
-
-  const ownsEntity =
-    account.medicalEntityId === req.params.entityId;
-
+  const isAdmin = account.role === "admin";
+  const ownsEntity = account.medicalEntityId === req.params.entityId;
   const typeOk =
     !account.medicalEntityType ||
     account.medicalEntityType === req.params.entityType;
@@ -483,6 +481,7 @@ router.post(
 
 router.get(
   "/join-requests",
+  requireAdmin,
   (req, res) => {
     const {
       status,
@@ -562,6 +561,7 @@ router.get(
 
 router.post(
   "/join-requests/:id/approve",
+  requireAdmin,
   (req, res) => {
     const request =
       medicalJoinRequests.find(
@@ -729,6 +729,7 @@ router.post(
 
 router.post(
   "/join-requests/:id/reject",
+  requireAdmin,
   (req, res) => {
     const request =
       medicalJoinRequests.find(
@@ -859,7 +860,6 @@ router.get(
 
 router.get(
   "/:entityType/:entityId/requests",
-  authenticateToken,
   requireEntityOwner,
   (req, res) => {
     const {
@@ -962,7 +962,6 @@ router.get(
 
 router.get(
   "/:entityType/:entityId/requests/:requestId",
-  authenticateToken,
   requireEntityOwner,
   (req, res) => {
     const {
@@ -1049,7 +1048,6 @@ router.get(
 
 router.post(
   "/:entityType/:entityId/requests/:requestId/status",
-  authenticateToken,
   requireEntityOwner,
   (req, res) => {
     const {
@@ -1058,10 +1056,9 @@ router.post(
       requestId,
     } = req.params;
 
-    const rawStatus =
-      req.body.status;
+    const rawStatus = req.body.status;
 
-    // نفس مفردات مسار المتبرع: وصل -> تم الوصول، تم التبرع -> تم التبرع بنجاح
+    // نفس مفردات مسار المتبرع
     const status =
       rawStatus === "وصل إلى المستشفى"
         ? "تم الوصول إلى المستشفى"

@@ -12,8 +12,6 @@ import {
   saveStore,
 } from "../data/store.js";
 
-import { authenticateToken } from "../middleware/auth.js";
-
 const router = express.Router();
 
 // =========================
@@ -462,8 +460,13 @@ router.get(
 
 router.post(
   "/requests",
-  authenticateToken,
   (req, res) => {
+    if (!req.auth || !req.auth.userId) {
+      return res.status(401).json({
+        error: "غير مصرح. يجب تسجيل الدخول أولاً",
+      });
+    }
+
     const {
       bloodType,
       urgency,
@@ -476,8 +479,7 @@ router.post(
     } = req.body;
 
     // الهوية من التوكن. أي requesterId أو userId في الطلب يُتجاهل.
-    const ownerId =
-      req.auth.userId;
+    const ownerId = String(req.auth.userId);
 
     if (!bloodType || !hospital) {
       return res.status(400).json({
@@ -594,15 +596,20 @@ router.post(
 
 router.post(
   "/donation-requests",
-  authenticateToken,
   (req, res) => {
+    if (!req.auth || !req.auth.userId) {
+      return res.status(401).json({
+        error: "غير مصرح. يجب تسجيل الدخول أولاً",
+      });
+    }
+
     const {
       donorId,
       hospitalId,
     } = req.body;
 
     // الطالب من التوكن، لا من الطلب.
-    const requesterId = req.auth.userId;
+    const requesterId = String(req.auth.userId);
 
     if (
       !requesterId ||
@@ -839,13 +846,17 @@ router.post(
 
 router.post(
   "/donation-requests/:id/respond",
-  authenticateToken,
   (req, res) => {
+    if (!req.auth || !req.auth.userId) {
+      return res.status(401).json({
+        error: "غير مصرح. يجب تسجيل الدخول أولاً",
+      });
+    }
+
     const { action } = req.body;
 
     // المتبرع من التوكن، لا من الطلب.
-    const respondingDonorUserId =
-      req.auth.userId;
+    const respondingDonorUserId = String(req.auth.userId);
 
     const request =
       bloodRequests.find(
@@ -875,7 +886,6 @@ router.post(
     }
 
     // لو الطلب مش مربوط بمتبرع، نربطه بالحساب اللي بيرد
-    // ونسجل بياناته على الطلب.
     if (!request.donorUserId) {
       const respondingUser =
         users.find(
@@ -1067,12 +1077,17 @@ router.post(
 
 router.post(
   "/donation-requests/:id/progress",
-  authenticateToken,
   (req, res) => {
+    if (!req.auth || !req.auth.userId) {
+      return res.status(401).json({
+        error: "غير مصرح. يجب تسجيل الدخول أولاً",
+      });
+    }
+
     const { stage } = req.body;
 
     // المتبرع من التوكن، لا من الطلب.
-    const donorId = req.auth.userId;
+    const donorId = String(req.auth.userId);
 
     const request =
       bloodRequests.find(
@@ -1600,6 +1615,12 @@ router.get(
 router.post(
   "/requests/:id/respond",
   (req, res) => {
+    if (!req.auth || !req.auth.userId) {
+      return res.status(401).json({
+        error: "غير مصرح. يجب تسجيل الدخول أولاً",
+      });
+    }
+
     const request =
       bloodRequests.find(
         (item) =>
@@ -1614,8 +1635,36 @@ router.post(
       });
     }
 
+    if (
+      request.status &&
+      request.status !== "قيد الانتظار" &&
+      request.status !== "قيد التنفيذ"
+    ) {
+      return res.status(409).json({
+        error: "تم الرد على هذا الطلب من قبل",
+        request,
+      });
+    }
+
     const now =
       getNow();
+
+    const acceptingUser =
+      users.find(
+        (u) => u.id === String(req.auth.userId)
+      ) || null;
+
+    const acceptingDonor =
+      donors.find(
+        (d) => d.userId === String(req.auth.userId)
+      ) || null;
+
+    request.donorUserId = String(req.auth.userId);
+    request.donorId = acceptingDonor ? acceptingDonor.id : request.donorId || null;
+    request.donorName =
+      acceptingUser && acceptingUser.name
+        ? acceptingUser.name
+        : request.donorName || null;
 
     addTimeline(
       request,
