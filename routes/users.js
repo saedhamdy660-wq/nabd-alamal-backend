@@ -14,37 +14,31 @@ const router = express.Router();
 // ============================================================
 
 router.get("/me", (req, res) => {
-  const email = req.query.email;
+  // الهوية من التوكن أولاً، ولا نرجع أول مستخدم في القاعدة أبداً
+  const authId = req.auth && req.auth.id ? String(req.auth.id) : "";
+  const email = String(req.query.email || "").trim().toLowerCase();
 
-  if (email) {
-    const found = users.find(
-      (u) =>
-        u.email.toLowerCase() ===
-        email.trim().toLowerCase()
-    );
+  let found = null;
 
-    if (!found) {
-      return res.status(404).json({
-        error: "المستخدم غير موجود",
-      });
-    }
-
-    const { password: _pw, ...safeUser } =
-      found;
-
-    return res.json(safeUser);
-  }
-
-  const found = users[0];
-
-  if (!found) {
-    return res.status(404).json({
-      error: "المستخدم غير موجود",
+  if (authId) {
+    found = users.find((u) => u.id === authId) || null;
+  } else if (email) {
+    found =
+      users.find(
+        (u) =>
+          String(u.email || "").trim().toLowerCase() === email
+      ) || null;
+  } else {
+    return res.status(401).json({
+      error: "غير مصرح. سجّل الدخول أولاً",
     });
   }
 
-  const { password: _pw, ...safeUser } =
-    found;
+  if (!found) {
+    return res.status(404).json({ error: "المستخدم غير موجود" });
+  }
+
+  const { password: _pw, ...safeUser } = found;
 
   res.json(safeUser);
 });
