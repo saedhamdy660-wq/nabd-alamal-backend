@@ -12,6 +12,8 @@ import {
   saveStore,
 } from "../data/store.js";
 
+import { authenticateToken } from "../middleware/auth.js";
+
 const router = express.Router();
 
 // =========================
@@ -460,6 +462,7 @@ router.get(
 
 router.post(
   "/requests",
+  authenticateToken,
   (req, res) => {
     const {
       bloodType,
@@ -472,10 +475,9 @@ router.post(
       lng,
     } = req.body;
 
+    // الهوية من التوكن. أي requesterId أو userId في الطلب يُتجاهل.
     const ownerId =
-      requesterId ||
-      userId ||
-      null;
+      req.auth.userId;
 
     if (!bloodType || !hospital) {
       return res.status(400).json({
@@ -592,12 +594,15 @@ router.post(
 
 router.post(
   "/donation-requests",
+  authenticateToken,
   (req, res) => {
     const {
-      requesterId,
       donorId,
       hospitalId,
     } = req.body;
+
+    // الطالب من التوكن، لا من الطلب.
+    const requesterId = req.auth.userId;
 
     if (
       !requesterId ||
@@ -834,16 +839,13 @@ router.post(
 
 router.post(
   "/donation-requests/:id/respond",
+  authenticateToken,
   (req, res) => {
-    const {
-      donorId,
-      donorUserId,
-      action,
-    } = req.body;
+    const { action } = req.body;
 
+    // المتبرع من التوكن، لا من الطلب.
     const respondingDonorUserId =
-      donorUserId ||
-      donorId;
+      req.auth.userId;
 
     const request =
       bloodRequests.find(
@@ -862,13 +864,38 @@ router.post(
     }
 
     if (
+      request.donorUserId &&
       request.donorUserId !==
-      respondingDonorUserId
+        respondingDonorUserId
     ) {
       return res.status(403).json({
         error:
           "غير مسموح لك بالرد على هذا الطلب",
       });
+    }
+
+    // لو الطلب مش مربوط بمتبرع، نربطه بالحساب اللي بيرد
+    // ونسجل بياناته على الطلب.
+    if (!request.donorUserId) {
+      const respondingUser =
+        users.find(
+          (u) => u.id === respondingDonorUserId
+        ) || null;
+
+      if (!respondingUser) {
+        return res.status(401).json({
+          error: "غير مصرح",
+        });
+      }
+
+      const selfDonor =
+        donors.find(
+          (d) => d.userId === respondingUser.id
+        ) || null;
+
+      request.donorUserId = respondingUser.id;
+      request.donorId = selfDonor ? selfDonor.id : request.donorId || null;
+      request.donorName = respondingUser.name || request.donorName || null;
     }
 
     if (
@@ -1040,11 +1067,12 @@ router.post(
 
 router.post(
   "/donation-requests/:id/progress",
+  authenticateToken,
   (req, res) => {
-    const {
-      donorId,
-      stage,
-    } = req.body;
+    const { stage } = req.body;
+
+    // المتبرع من التوكن، لا من الطلب.
+    const donorId = req.auth.userId;
 
     const request =
       bloodRequests.find(
